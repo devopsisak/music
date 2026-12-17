@@ -1,0 +1,22 @@
+name: build-exe
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile C engine
+        shell: bash
+        run: gcc -O2 -shared -static-libgcc -o dsp.dll dsp.c
+      - name: Build exe
+        shell: bash
+        run: |
+          pip install numpy soundfile sounddevice pyinstaller
+          pyinstaller --onefile --name MusicStudio --add-binary "dsp.dll;." app.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicStudio-exe
+          path: dist/MusicStudio.exe
