@@ -26,7 +26,7 @@ def peq(sr, f, db, q=1.0):
     return [(1 + al * A) / a0, -2 * c / a0, (1 - al * A) / a0, -2 * c / a0, (1 - al / A) / a0]
 
 def lpf(sr, fc, q=0.7071):
-    w = 2 * math.pi * fc / sr; al = math.sin(w) / (2 * q); c = math.cos(w); a0 = 1 + al
+    w = 2 * math.pi * min(fc, 0.45 * sr) / sr; al = math.sin(w) / (2 * q); c = math.cos(w); a0 = 1 + al
     return [(1 - c) / 2 / a0, (1 - c) / a0, (1 - c) / 2 / a0, -2 * c / a0, (1 - al) / a0]
 
 # ---------- one instrument = one track with its own settings ----------
@@ -116,30 +116,64 @@ class Engine:
             sf.write(path, np.concatenate(chunks), self.sr, subtype="PCM_24")
             self.pos, self.loop = keep; self.reset()
 
-# ---------- load files ----------
-def make_bands(x, sr):   # ONE song -> 6 frequency "instruments" (no AI)
-    names = ["sub", "bass", "lowmid", "mid", "presence", "air"]
-    edges = [60, 250, 800, 3000, 8000, None]
-    rest = x.copy(); tracks = []
-    for name, fc in zip(names, edges):
-        if fc:
-            band = rest.copy(); coef = np.array([lpf(sr, fc)] * 2, np.float32); st = np.zeros((2, 4), np.float32)
-            LIB.eq_run(P(band), len(band), P(coef), P(st), 2); rest -= band
-        else:
-            band = rest
-        tracks.append(Track(name, band))
-    return tracks
+# ---------- the 10 instruments ----------
+# stem file -> [(instrument name, cut Hz to the NEXT instrument; None = the rest)]
+STEMS = {
+    "vocals": [("Vocals", None)],
+    "drums":  [("Kick", 150), ("Snare+Toms", 5000), ("HiHat+Cymbals", None)],
+    "bass":   [("Bass", None)],
+    "guitar": [("Guitar", None)],
+    "piano":  [("Piano background", 300), ("Piano melody", None)],
+    "other":  [("Other low", 800), ("Other high", None)],
+}
+# ONE song only (no stems) -> 6 frequency bands
+BANDS = [("sub", 60), ("bass", 250), ("lowmid", 800), ("mid", 3000), ("presence", 8000), ("air", None)]
 
-def load_tracks(paths):
-    items = []
+def lowpass0(x, sr, fc):   # zero-phase low-pass (forward + backward), so "rest = x - low" is a clean high-pass
+    c = np.array([lpf(sr, fc)], np.float32); st = np.zeros((1, 4), np.float32)
+    y = x.copy(); LIB.eq_run(P(y), len(y), P(c), P(st), 1)
+    y = np.ascontiguousarray(y[::-1]); st2 = np.zeros((1, 4), np.float32)
+    LIB.eq_run(P(y), len(y), P(c), P(st2), 1)
+    return np.ascontiguousarray(y[::-1])
+
+def split(x, sr, edges):   # cut a sound at the edges (Hz); the parts always add back to the original
+    if not edges: return [x]
+    parts = []; rest = x.copy()
+    for fc in edges:
+        band = lowpass0(rest, sr, fc); rest -= band; parts.append(band)
+    parts.append(rest)
+    return parts
+
+class Group:   # one stem file = one or more instruments
+    def __init__(self, spec, x, sr):
+        self.sr = sr; self.edges = [e for _, e in spec if e]
+        self.tracks = [Track(n, p) for (n, _), p in zip(spec, split(x, sr, self.edges))]
+    def resplit(self, i, hz, lock):   # move one cut point, keep every EQ setting
+        e = self.edges
+        lo = e[i - 1] * 1.2 if i else 20; hi = e[i + 1] / 1.2 if i + 1 < len(e) else 0.45 * self.sr
+        e[i] = max(lo, min(hi, hz))
+        x = self.tracks[0].data.copy()
+        for t in self.tracks[1:]: x += t.data
+        parts = split(x, self.sr, e)
+        with lock:
+            for t, p in zip(self.tracks, parts): t.data = p
+
+def load_groups(paths):
+    files = {}
     for p in paths:
         x, sr = sf.read(p, always_2d=True, dtype="float32")
         if x.shape[1] == 1: x = np.repeat(x, 2, axis=1)
-        items.append((os.path.splitext(os.path.basename(p))[0], np.ascontiguousarray(x[:, :2]), sr))
-    if len({i[2] for i in items}) > 1: raise ValueError("All files must have the same sample rate.")
-    sr = items[0][2]
-    if len(items) == 1: return make_bands(items[0][1], sr), sr
-    return [Track(n, d) for n, d, _ in items], sr
+        files[os.path.splitext(os.path.basename(p))[0]] = (np.ascontiguousarray(x[:, :2]), sr)
+    if len({v[1] for v in files.values()}) > 1: raise ValueError("All files must have the same sample rate.")
+    sr = next(iter(files.values()))[1]
+    if len(files) == 1: return [Group(BANDS, next(iter(files.values()))[0], sr)], sr
+    low = {k.lower(): k for k in files}
+    order = [k for k in STEMS if k in low] + [k for k in files if k.lower() not in STEMS]
+    groups = []
+    for k in order:
+        real = low.get(k, k)
+        groups.append(Group(STEMS.get(k.lower(), [(real, None)]), files[real][0], sr))
+    return groups, sr
 
 def fmt(s): return "%d:%02d" % (int(s) // 60, int(s) % 60)
 
@@ -171,13 +205,15 @@ class App:
         self.seek.bind("<ButtonPress-1>", self.seekmove); self.seek.bind("<B1-Motion>", self.seekmove)
         self.seek.bind("<ButtonRelease-1>", self.seekdone)
         self.body = tk.Frame(root); self.body.pack(padx=6, pady=6)
+        self.sp = tk.LabelFrame(root, text="Cut points between instruments (Hz): move, then release the mouse")
+        self.sp.pack(fill="x", padx=6, pady=2)
         mf = tk.LabelFrame(root, text="Master"); mf.pack(fill="x", padx=6, pady=4); self.msl = {}
         for text, name, hi, init in [("Volume", "master", 1.5, 1.0), ("Echo level", "echo_level", 1, 0.5), ("Echo size", "room", 1, 0.6)]:
             tk.Label(mf, text=text).pack(side="left", padx=(8, 2))
             s = tk.Scale(mf, from_=0, to=hi, resolution=0.05, orient="horizontal", length=120,
                          command=lambda v, n=name: self.eng and setattr(self.eng, n, float(v)))
             s.set(init); s.pack(side="left"); self.msl[name] = s
-        tk.Label(root, text="Tip: double-click a slider to reset it.  Pick MANY stem files = each is an instrument.  Pick ONE song = 6 frequency bands.").pack(pady=2)
+        tk.Label(root, text="Tip: double-click a slider to reset it.  Pick all 6 stem files = 10 instruments.  Pick ONE song = 6 frequency bands.").pack(pady=2)
         root.protocol("WM_DELETE_WINDOW", self.quit); self.tick()
 
     def cb(self, out, frames, t, status):
@@ -192,14 +228,17 @@ class App:
         paths = filedialog.askopenfilenames(title="ONE song, or MANY stem files",
                                             filetypes=[("Audio", "*.wav *.flac *.mp3 *.ogg")])
         if not paths: return
-        try: tracks, sr = load_tracks(paths)
-        except Exception as ex: messagebox.showerror("Error", str(ex)); return
-        self.closeaudio(); self.eng = Engine(tracks, sr)
+        self.root.title("Loading... please wait"); self.root.update_idletasks()
+        try: groups, sr = load_groups(paths)
+        except Exception as ex: self.root.title("Music Studio"); messagebox.showerror("Error", str(ex)); return
+        self.root.title("Music Studio")
+        tracks = [t for g in groups for t in g.tracks]
+        self.closeaudio(); self.groups = groups; self.eng = Engine(tracks, sr)
         for n, s in self.msl.items(): setattr(self.eng, n, s.get())
         self.stream = sd.OutputStream(samplerate=sr, channels=2, dtype="float32", blocksize=2048,
                                       latency="high", callback=self.cb)
         self.stream.start(); self.seek.configure(to=self.eng.length / sr)
-        self.loopv.set(False); self.loopchg(); self.build(tracks)
+        self.loopv.set(False); self.loopchg(); self.build(groups)
 
     def slider(self, r, c, lo, hi, res, setf):
         s = tk.Scale(self.body, from_=lo, to=hi, resolution=res, orient="horizontal", length=84,
@@ -207,22 +246,38 @@ class App:
         s.set(0); s.grid(row=r, column=c)
         s.bind("<Double-Button-1>", lambda e, s=s: (s.set(0), "break")[1])
 
-    def build(self, tracks):
+    def build(self, groups):
         for w in self.body.winfo_children(): w.destroy()
+        for w in self.sp.winfo_children(): w.destroy()
         heads = ["Volume dB", "Pan", "60 Hz", "250 Hz", "1 kHz", "4 kHz", "12 kHz", "Comp", "Echo"]
         for c, h in enumerate(heads): tk.Label(self.body, text=h).grid(row=0, column=c + 2)
-        for r, t in enumerate(tracks, 1):
-            tk.Label(self.body, text=t.name, width=9, anchor="w", font=("Segoe UI", 10, "bold")).grid(row=r, column=0)
-            f = tk.Frame(self.body); f.grid(row=r, column=1)
-            for text, attr in (("M", "mute"), ("S", "solo")):
-                v = tk.BooleanVar()
-                tk.Checkbutton(f, text=text, indicatoron=False, width=2, variable=v,
-                               command=lambda t=t, a=attr, v=v: setattr(t, a, v.get())).pack(side="left")
-            self.slider(r, 2, -30, 12, 0.5, setter(t, "gain"))
-            self.slider(r, 3, -1, 1, 0.05, setter(t, "pan"))
-            for k in range(5): self.slider(r, 4 + k, -12, 12, 0.5, setter(t, "eq", k))
-            self.slider(r, 9, 0, 1, 0.05, setter(t, "comp"))
-            self.slider(r, 10, 0, 1, 0.05, setter(t, "echo"))
+        r = 0
+        for g in groups:
+            for t in g.tracks:
+                r += 1
+                tk.Label(self.body, text=t.name, width=16, anchor="w", font=("Segoe UI", 10, "bold")).grid(row=r, column=0)
+                f = tk.Frame(self.body); f.grid(row=r, column=1)
+                for text, attr in (("M", "mute"), ("S", "solo")):
+                    v = tk.BooleanVar()
+                    tk.Checkbutton(f, text=text, indicatoron=False, width=2, variable=v,
+                                   command=lambda t=t, a=attr, v=v: setattr(t, a, v.get())).pack(side="left")
+                self.slider(r, 2, -30, 12, 0.5, setter(t, "gain"))
+                self.slider(r, 3, -1, 1, 0.05, setter(t, "pan"))
+                for k in range(5): self.slider(r, 4 + k, -12, 12, 0.5, setter(t, "eq", k))
+                self.slider(r, 9, 0, 1, 0.05, setter(t, "comp"))
+                self.slider(r, 10, 0, 1, 0.05, setter(t, "echo"))
+        n = 0
+        for g in groups:
+            for i, e in enumerate(g.edges):
+                s = tk.Scale(self.sp, from_=max(10, int(e / 25) * 10), to=int(e / 4) * 10, resolution=10, orient="horizontal",
+                             length=170, font=("Segoe UI", 8), label="%s | %s" % (g.tracks[i].name, g.tracks[i + 1].name))
+                s.set(e); s.grid(row=n // 4, column=n % 4, padx=4); n += 1
+                s.bind("<ButtonRelease-1>", lambda ev, g=g, i=i, s=s: self.cut(g, i, s))
+
+    def cut(self, g, i, s):
+        if not self.eng: return
+        self.root.title("Splitting... please wait"); self.root.update_idletasks()
+        g.resplit(i, s.get(), self.eng.lock); s.set(g.edges[i]); self.root.title("Music Studio")
 
     def toggle(self):
         if self.eng: self.eng.playing = not self.eng.playing
