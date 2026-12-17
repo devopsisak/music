@@ -1,0 +1,28 @@
+name: separate-instruments
+on:
+  workflow_dispatch:
+    inputs:
+      song:
+        description: "Song path in repo, e.g. songs/mysong.mp3"
+        required: true
+jobs:
+  sep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: sudo apt-get install -y ffmpeg
+      - run: |
+          pip install "numpy<2" soundfile
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install demucs==4.0.1
+      - name: Separate
+        env:
+          SONG: ${{ inputs.song }}
+        run: python -m demucs -n htdemucs_6s -d cpu -o stems "$SONG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stems
+          path: stems
