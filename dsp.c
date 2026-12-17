@@ -10,17 +10,17 @@
 // ---- equalizer: chain of biquads. c = 5 numbers per section (b0 b1 b2 a1 a2), s = 4 states per section
 EXPORT void eq_run(float *x, int n, const float *c, float *s, int ns) {
   for (int k = 0; k < ns; k++) {
-    float b0 = c[5*k], b1 = c[5*k+1], b2 = c[5*k+2], a1 = c[5*k+3], a2 = c[5*k+4];
-    float z1l = s[4*k], z1r = s[4*k+1], z2l = s[4*k+2], z2r = s[4*k+3];
+    double b0 = c[5*k], b1 = c[5*k+1], b2 = c[5*k+2], a1 = c[5*k+3], a2 = c[5*k+4];
+    double z1l = s[4*k], z1r = s[4*k+1], z2l = s[4*k+2], z2r = s[4*k+3];
     for (int i = 0; i < n; i++) {
-      float l = x[2*i], r = x[2*i+1];
-      float yl = b0*l + z1l; z1l = b1*l - a1*yl + z2l; z2l = b2*l - a2*yl;
-      float yr = b0*r + z1r; z1r = b1*r - a1*yr + z2r; z2r = b2*r - a2*yr;
-      x[2*i] = yl; x[2*i+1] = yr;
+      double l = x[2*i], r = x[2*i+1];
+      double yl = b0*l + z1l; z1l = b1*l - a1*yl + z2l; z2l = b2*l - a2*yl;
+      double yr = b0*r + z1r; z1r = b1*r - a1*yr + z2r; z2r = b2*r - a2*yr;
+      x[2*i] = (float)yl; x[2*i+1] = (float)yr;
     }
     // flush tiny numbers (slow on weak CPUs)
-    s[4*k]   = fabsf(z1l) < 1e-18f ? 0 : z1l;  s[4*k+1] = fabsf(z1r) < 1e-18f ? 0 : z1r;
-    s[4*k+2] = fabsf(z2l) < 1e-18f ? 0 : z2l;  s[4*k+3] = fabsf(z2r) < 1e-18f ? 0 : z2r;
+    s[4*k]   = fabs(z1l) < 1e-18 ? 0 : (float)z1l;  s[4*k+1] = fabs(z1r) < 1e-18 ? 0 : (float)z1r;
+    s[4*k+2] = fabs(z2l) < 1e-18 ? 0 : (float)z2l;  s[4*k+3] = fabs(z2r) < 1e-18 ? 0 : (float)z2r;
   }
 }
 
