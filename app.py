@@ -126,14 +126,17 @@ STEMS = {
     "piano":  [("Piano background", 300), ("Piano melody", None)],
     "other":  [("Other low", 800), ("Other high", None)],
 }
-# ONE song only (no stems) -> 6 frequency bands
-BANDS = [("sub", 60), ("bass", 250), ("lowmid", 800), ("mid", 3000), ("presence", 8000), ("air", None)]
+# ONE song only -> 10 instrument rows. Each is the frequency range where that instrument mostly lives.
+# (name, cut Hz to the NEXT row). You can rename rows or change the numbers.
+BANDS = [("Kick / Sub", 80), ("Bass guitar", 250), ("Piano 1 (background)", 500), ("Piano 2 (melody)", 1000),
+         ("Guitar", 2000), ("Vocals (clarity)", 4000), ("Snare / Crack", 6500), ("Strings / Other", 10000),
+         ("Hi-hat", 14000), ("Cymbals / Air", None)]
 
-def lowpass0(x, sr, fc):   # zero-phase low-pass (forward + backward), so "rest = x - low" is a clean high-pass
-    c = np.array([lpf(sr, fc)], np.float32); st = np.zeros((1, 4), np.float32)
-    y = x.copy(); LIB.eq_run(P(y), len(y), P(c), P(st), 1)
-    y = np.ascontiguousarray(y[::-1]); st2 = np.zeros((1, 4), np.float32)
-    LIB.eq_run(P(y), len(y), P(c), P(st2), 1)
+def lowpass0(x, sr, fc):   # zero-phase, steep (48 dB/octave) low-pass, so "rest = x - low" is a clean high-pass
+    c = np.array([lpf(sr, fc, 0.5412), lpf(sr, fc, 1.3066)], np.float32); st = np.zeros((2, 4), np.float32)
+    y = x.copy(); LIB.eq_run(P(y), len(y), P(c), P(st), 2)
+    y = np.ascontiguousarray(y[::-1]); st2 = np.zeros((2, 4), np.float32)
+    LIB.eq_run(P(y), len(y), P(c), P(st2), 2)
     return np.ascontiguousarray(y[::-1])
 
 def split(x, sr, edges):   # cut a sound at the edges (Hz); the parts always add back to the original
@@ -204,7 +207,12 @@ class App:
         self.seek = ttk.Scale(bar, from_=0, to=1); self.seek.pack(side="left", fill="x", expand=True)
         self.seek.bind("<ButtonPress-1>", self.seekmove); self.seek.bind("<B1-Motion>", self.seekmove)
         self.seek.bind("<ButtonRelease-1>", self.seekdone)
-        self.body = tk.Frame(root); self.body.pack(padx=6, pady=6)
+        mid = tk.Frame(root); mid.pack(fill="x", padx=6, pady=6)
+        self.cv = tk.Canvas(mid, highlightthickness=0, width=900, height=300)
+        vs = tk.Scrollbar(mid, orient="vertical", command=self.cv.yview)
+        self.cv.configure(yscrollcommand=vs.set); self.cv.pack(side="left"); vs.pack(side="right", fill="y")
+        self.body = tk.Frame(self.cv); self.cv.create_window((0, 0), window=self.body, anchor="nw")
+        self.body.bind("<Configure>", self.fit)
         self.sp = tk.LabelFrame(root, text="Cut points between instruments (Hz): move, then release the mouse")
         self.sp.pack(fill="x", padx=6, pady=2)
         mf = tk.LabelFrame(root, text="Master"); mf.pack(fill="x", padx=6, pady=4); self.msl = {}
@@ -213,8 +221,12 @@ class App:
             s = tk.Scale(mf, from_=0, to=hi, resolution=0.05, orient="horizontal", length=120,
                          command=lambda v, n=name: self.eng and setattr(self.eng, n, float(v)))
             s.set(init); s.pack(side="left"); self.msl[name] = s
-        tk.Label(root, text="Tip: double-click a slider to reset it.  Pick all 6 stem files = 10 instruments.  Pick ONE song = 6 frequency bands.").pack(pady=2)
+        tk.Label(root, text="Tip: double-click a slider to reset it.  Pick ONE song = 10 instrument rows (frequency ranges).  Pick the 6 stem files = real separation.").pack(pady=2)
         root.protocol("WM_DELETE_WINDOW", self.quit); self.tick()
+
+    def fit(self, e=None):   # window never taller than the screen; use the scroll bar if needed
+        self.cv.configure(scrollregion=self.cv.bbox("all"), width=self.body.winfo_reqwidth(),
+                          height=min(self.body.winfo_reqheight(), max(200, self.root.winfo_screenheight() - 360)))
 
     def cb(self, out, frames, t, status):
         out[:] = self.eng.render(frames)
@@ -271,7 +283,7 @@ class App:
             for i, e in enumerate(g.edges):
                 s = tk.Scale(self.sp, from_=max(10, int(e / 25) * 10), to=int(e / 4) * 10, resolution=10, orient="horizontal",
                              length=170, font=("Segoe UI", 8), label="%s | %s" % (g.tracks[i].name, g.tracks[i + 1].name))
-                s.set(e); s.grid(row=n // 4, column=n % 4, padx=4); n += 1
+                s.set(e); s.grid(row=n // 5, column=n % 5, padx=4); n += 1
                 s.bind("<ButtonRelease-1>", lambda ev, g=g, i=i, s=s: self.cut(g, i, s))
 
     def cut(self, g, i, s):
