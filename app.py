@@ -123,12 +123,12 @@ STEMS = {
     "drums":  [("Kick", 150), ("Snare+Toms", 5000), ("HiHat+Cymbals", None)],
     "bass":   [("Bass", None)],
     "guitar": [("Guitar", None)],
-    "piano":  [("Piano background", 300), ("Piano melody", None)],
+    "piano":  [("Piano 1 (echo)", 300), ("Piano 2 (pluck)", None)],
     "other":  [("Other low", 800), ("Other high", None)],
 }
 # ONE song only -> 10 instrument rows. Each is the frequency range where that instrument mostly lives.
 # (name, cut Hz to the NEXT row). You can rename rows or change the numbers.
-BANDS = [("Kick / Sub", 80), ("Bass guitar", 250), ("Piano 1 (background)", 500), ("Piano 2 (melody)", 1000),
+BANDS = [("Kick / Sub", 80), ("Bass guitar", 250), "piano":  [("Piano 1 (echo)", 300), ("Piano 2 (pluck)", None)],
          ("Guitar", 2000), ("Vocals (clarity)", 4000), ("Snare / Crack", 6500), ("Strings / Other", 10000),
          ("Hi-hat", 14000), ("Cymbals / Air", None)]
 
@@ -278,6 +278,7 @@ class App:
                 for k in range(5): self.slider(r, 4 + k, -12, 12, 0.5, setter(t, "eq", k))
                 self.slider(r, 9, 0, 1, 0.05, setter(t, "comp"))
                 self.slider(r, 10, 0, 1, 0.05, setter(t, "echo"))
+                if t.name.startswith("Piano 1"): self.body.grid_slaves(row=r, column=10)[0].set(0.6)
         n = 0
         for g in groups:
             for i, e in enumerate(g.edges):
