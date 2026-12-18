@@ -128,9 +128,10 @@ STEMS = {
 }
 # ONE song only -> 10 instrument rows. Each is the frequency range where that instrument mostly lives.
 # (name, cut Hz to the NEXT row). You can rename rows or change the numbers.
-BANDS = [("Kick / Sub", 80), ("Bass guitar", 250), "piano":  [("Piano 1 (echo)", 300), ("Piano 2 (pluck)", None)],
-         ("Guitar", 2000), ("Vocals (clarity)", 4000), ("Snare / Crack", 6500), ("Strings / Other", 10000),
-         ("Hi-hat", 14000), ("Cymbals / Air", None)]
+BANDS = [("Kick / Sub", 80), ("Bass guitar", 250),
+         ("Piano 1 (echo)", 500), ("Piano 2 (pluck)", 1000),
+         ("Guitar", 2000), ("Vocals (clarity)", 4000), ("Snare / Crack", 6500),
+         ("Strings / Other", 10000), ("Hi-hat", 14000), ("Cymbals / Air", None)]
 
 def lowpass0(x, sr, fc):   # zero-phase, steep (48 dB/octave) low-pass, so "rest = x - low" is a clean high-pass
     c = np.array([lpf(sr, fc, 0.5412), lpf(sr, fc, 1.3066)], np.float32); st = np.zeros((2, 4), np.float32)
